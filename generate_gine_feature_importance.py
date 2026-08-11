@@ -94,9 +94,19 @@ def parse_args():
 def choose_model_dir(output_dir, requested):
     if requested:
         return Path(requested).resolve()
-    longrun = output_dir / "longrun_100_cv_checkpoints" / "wide_3layer"
-    if all((longrun / f"fold_{fold}.pt").exists() for fold in range(1, 6)):
-        return longrun
+    summary_path = output_dir / "final_gnn_run_summary.json"
+    if summary_path.exists():
+        with summary_path.open("r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+        model_dir = Path(summary["model_dir"])
+        if not model_dir.exists():
+            model_dir = (
+                output_dir
+                / "longrun_100_cv_checkpoints"
+                / summary["selected_config_id"]
+            )
+        if all((model_dir / f"fold_{fold}.pt").exists() for fold in range(1, 6)):
+            return model_dir
     return output_dir / "tuned_selected_models"
 
 

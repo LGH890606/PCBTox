@@ -38,6 +38,8 @@ def parse_args():
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "mps", "cuda"])
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--model-dir", default="")
+    parser.add_argument("--predictions", default="")
     return parser.parse_args()
 
 
@@ -64,11 +66,19 @@ def load_model(checkpoint_path, device):
     return model
 
 
-def load_test_graphs(output_dir):
-    tuned_predictions = output_dir / "tuned_test_predictions.csv"
-    predictions_path = (
-        tuned_predictions if tuned_predictions.exists() else output_dir / "test_predictions.csv"
-    )
+def load_test_graphs(output_dir, requested_predictions=""):
+    if requested_predictions:
+        predictions_path = Path(requested_predictions).resolve()
+    else:
+        final_predictions = output_dir / "final_gnn_test_predictions.csv"
+        tuned_predictions = output_dir / "tuned_test_predictions.csv"
+        predictions_path = (
+            final_predictions
+            if final_predictions.exists()
+            else tuned_predictions
+            if tuned_predictions.exists()
+            else output_dir / "test_predictions.csv"
+        )
     predictions = pd.read_csv(predictions_path)
     graphs = []
     for row in predictions.itertuples(index=False):
@@ -444,9 +454,24 @@ def main():
     args = parse_args()
     output_dir = Path(args.out).resolve()
     device = choose_device(args.device)
-    predictions, graphs = load_test_graphs(output_dir)
-    tuned_model_dir = output_dir / "tuned_selected_models"
-    model_dir = tuned_model_dir if (tuned_model_dir / "fold_1.pt").exists() else output_dir / "selected_models"
+    predictions, graphs = load_test_graphs(output_dir, args.predictions)
+    if args.model_dir:
+        model_dir = Path(args.model_dir).resolve()
+    else:
+        final_summary = output_dir / "final_gnn_run_summary.json"
+        if final_summary.exists():
+            with final_summary.open("r", encoding="utf-8") as handle:
+                summary = __import__("json").load(handle)
+            model_dir = Path(summary["model_dir"])
+            if not model_dir.exists():
+                model_dir = (
+                    output_dir
+                    / "longrun_100_cv_checkpoints"
+                    / summary["selected_config_id"]
+                )
+        else:
+            tuned_model_dir = output_dir / "tuned_selected_models"
+            model_dir = tuned_model_dir if (tuned_model_dir / "fold_1.pt").exists() else output_dir / "selected_models"
     model_paths = [model_dir / f"fold_{fold}.pt" for fold in range(1, 6)]
     models = [load_model(path, device) for path in model_paths]
     smiles, scores = compute_ensemble_attributions(

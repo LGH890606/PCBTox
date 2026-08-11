@@ -40,7 +40,12 @@ def predict_one_fold(graphs, checkpoint_path, config, device):
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
-    loader = DataLoader(graphs, batch_size=int(config["batch_size"]), shuffle=False, num_workers=0)
+    loader = DataLoader(
+        graphs,
+        batch_size=int(config.get("batch_size", 64)),
+        shuffle=False,
+        num_workers=0,
+    )
     probabilities = []
     with torch.no_grad():
         for batch in loader:
@@ -78,14 +83,23 @@ def main():
     if any(graph is None for graph in graphs):
         raise ValueError("At least one canonical SMILES failed graph construction.")
 
-    with open(output_dir / "tuned_run_summary.json", encoding="utf-8") as handle:
+    final_summary = output_dir / "final_gnn_run_summary.json"
+    summary_path = final_summary if final_summary.exists() else output_dir / "tuned_run_summary.json"
+    with open(summary_path, encoding="utf-8") as handle:
         run_summary = json.load(handle)
     config = run_summary["selected_config"]
     threshold = float(run_summary["threshold_from_training_oof"])
     fold_probabilities = []
     best_epochs = []
+    model_dir = Path(run_summary.get("model_dir", output_dir / "tuned_selected_models"))
+    if not model_dir.exists():
+        model_dir = (
+            output_dir
+            / "longrun_100_cv_checkpoints"
+            / run_summary["selected_config_id"]
+        )
     for fold in range(1, 6):
-        checkpoint_path = output_dir / "tuned_selected_models" / f"fold_{fold}.pt"
+        checkpoint_path = model_dir / f"fold_{fold}.pt"
         probabilities, best_epoch = predict_one_fold(graphs, checkpoint_path, config, device)
         fold_probabilities.append(probabilities)
         best_epochs.append(best_epoch)
@@ -126,6 +140,7 @@ def main():
         "model": "GINE",
         "model_input": "47-dimensional atom features + 12-dimensional bond features",
         "selected_config": config,
+        "model_dir": str(model_dir),
         "fold_checkpoint_epochs": best_epochs,
         "threshold": threshold,
         "predicted_toxic": toxic_count,

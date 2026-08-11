@@ -23,6 +23,7 @@ import pandas as pd
 import torch
 
 import common as C
+import retune_gnn as R
 import train_neurotox_gnn as T
 
 
@@ -227,6 +228,33 @@ def main():
     pd.DataFrame(fold_rows).to_csv(
         output_dir / "longrun_100_cv_fold_results.csv", index=False, encoding="utf-8-sig"
     )
+
+    oof_table = cleaned.iloc[train_indices].copy()
+    oof_table["cv_fold"] = fold_numbers
+    oof_table["oof_probability"] = oof_probabilities
+    oof_table["oof_prediction"] = (oof_probabilities >= threshold).astype(int)
+    oof_table.to_csv(
+        output_dir / "final_gnn_oof_predictions.csv", index=False, encoding="utf-8-sig"
+    )
+
+    test_table = cleaned.iloc[test_indices].copy()
+    test_table["true_label"] = test_labels
+    test_table["pred_probability"] = test_probabilities
+    test_table["pred_label"] = (test_probabilities >= threshold).astype(int)
+    test_table["correct"] = test_table["true_label"] == test_table["pred_label"]
+    test_table.to_csv(
+        output_dir / "final_gnn_test_predictions.csv", index=False, encoding="utf-8-sig"
+    )
+
+    R.plot_confusion_matrix(
+        labels[train_indices],
+        oof_probabilities,
+        test_labels,
+        test_probabilities,
+        threshold,
+        output_dir / "final_gnn_confusion_matrix.png",
+    )
+    R.plot_roc(oof_table, test_table, output_dir / "final_gnn_roc_vs_test.png")
     mean_loss = plot_loss(
         output_dir,
         output_dir / "longrun_100_cv_checkpoints" / selected_id,
@@ -244,10 +272,47 @@ def main():
         "final_mean_train_loss": float(mean_loss.iloc[-1]),
         "fold_best_epochs": [int(row["best_epoch"]) for row in fold_rows],
         "fold_epochs_run": [int(row["epochs_run"]) for row in fold_rows],
+        "model_dir": str(
+            output_dir / "longrun_100_cv_checkpoints" / selected_id
+        ),
+        "selection_note": (
+            "Final GINE selected using training OOF performance. It is compared with "
+            "all baselines on the untouched independent test split."
+        ),
         "elapsed_seconds": float(time.time() - start),
     }
     with (output_dir / "longrun_100_run_summary.json").open("w", encoding="utf-8") as handle:
         json.dump(summary, handle, ensure_ascii=False, indent=2)
+    with (output_dir / "final_gnn_run_summary.json").open("w", encoding="utf-8") as handle:
+        json.dump(summary, handle, ensure_ascii=False, indent=2)
+
+    comparison_path = output_dir / "model_comparison.csv"
+    if comparison_path.exists():
+        comparison = pd.read_csv(comparison_path)
+        comparison = comparison[comparison["model"] != "GINE"].copy()
+        final_row = {
+            "model": "GINE (100 epoch)",
+            "category": "Graph neural network",
+            "input": "Molecular graph (47 node + 12 edge features)",
+            "selected_config": json.dumps(selected_config, ensure_ascii=False),
+            "cv_mean_roc_auc": float(np.mean([row["roc_auc"] for row in fold_rows])),
+            "cv_std_roc_auc": float(np.std([row["roc_auc"] for row in fold_rows], ddof=1)),
+            "threshold": float(threshold),
+            "test_roc_auc": test_metrics["roc_auc"],
+            "test_pr_auc": test_metrics["pr_auc"],
+            "test_accuracy": test_metrics["accuracy"],
+            "test_balanced_accuracy": test_metrics["balanced_accuracy"],
+            "test_precision": test_metrics["precision"],
+            "test_recall": test_metrics["recall_sensitivity"],
+            "test_specificity": test_metrics["specificity"],
+            "test_f1": test_metrics["f1"],
+            "test_mcc": test_metrics["mcc"],
+        }
+        pd.concat([pd.DataFrame([final_row]), comparison], ignore_index=True).to_csv(
+            output_dir / "final_model_comparison.csv",
+            index=False,
+            encoding="utf-8-sig",
+        )
     print(
         f"saved 100-epoch loss; final_mean_loss={mean_loss.iloc[-1]:.4f} "
         f"test_auc={test_metrics['roc_auc']:.4f} test_pr_auc={test_metrics['pr_auc']:.4f}",
